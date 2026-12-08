@@ -1,0 +1,57 @@
+# Render Blueprint: Dashboard > New > Blueprint > pick this repo.
+# Creates the bot (web app + DM worker + cron in one free service) and a free
+# Key Value (Redis). Values marked sync: false are asked for during setup.
+services:
+  - type: web
+    name: instagram-ai-bot
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerCommand: sh scripts/railway-start.sh
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: instagram-ai-bot-redis
+          property: connectionString
+      - key: EMAIL_FROM
+        value: OpenReply <onboarding@resend.dev>
+      - key: META_GRAPH_API_VERSION
+        value: v25.0
+      - key: GEMINI_MODEL
+        value: gemini-flash-latest
+      - key: AI_REPLY_ENABLED
+        value: "true"
+      - key: AI_REPLY_LANGUAGES
+        value: Uzbek, English, Russian
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=200
+      - key: ALLOWED_EMAILS
+        sync: false
+      - key: NEXTAUTH_SECRET
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: WEBHOOK_VERIFY_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: AI_SYSTEM_PROMPT
+        sync: false
+
+  - type: keyvalue
+    name: instagram-ai-bot-redis
+    plan: free
+    region: frankfurt
+    maxmemoryPolicy: noeviction
+    ipAllowList: []

@@ -14,6 +14,8 @@ echo "[start] applying database migrations"
 npx prisma migrate deploy || { echo "[start] migration failed" >&2; exit 1; }
 
 PORT="${PORT:-3000}"
+# On Render the public URL is known only after creation.
+export NEXTAUTH_URL="${NEXTAUTH_URL:-${RENDER_EXTERNAL_URL:-}}"
 export CRON_BASE_URL="${CRON_BASE_URL:-http://127.0.0.1:$PORT}"
 
 npx next start -p "$PORT" -H 0.0.0.0 &
