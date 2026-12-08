@@ -4,6 +4,12 @@
 # and Railway restarts it.
 set -u
 
+# SERVICE_MODE=worker: only the DM worker (web app hosted on Vercel, which
+# runs migrations and crons itself). Anything else runs the full stack.
+if [ "${SERVICE_MODE:-all}" = "worker" ]; then
+  exec npm run worker
+fi
+
 echo "[start] applying database migrations"
 npx prisma migrate deploy || { echo "[start] migration failed" >&2; exit 1; }
 
