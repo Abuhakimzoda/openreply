@@ -79,7 +79,6 @@ export async function generateAiReply({
 }): Promise<string | null> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-flash-latest";
   const key = historyKey(accountId, senderId);
   const history = await loadHistory(key);
 
@@ -87,25 +86,43 @@ export async function generateAiReply({
     (t) => ({ role: t.role, parts: [{ text: t.text }] })
   );
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt() }] },
-        contents,
-        generationConfig: { temperature: 0.6, maxOutputTokens: 400 },
-      }),
-      signal: AbortSignal.timeout(30_000),
-    }
-  );
+  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-flash-latest";
+  const fallbacks = (
+    process.env.GEMINI_FALLBACK_MODELS ??
+    "gemini-flash-lite-latest,gemini-2.5-flash,gemini-2.5-flash-lite"
+  )
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const models = [primary, ...fallbacks.filter((m) => m !== primary)];
 
-  if (!res.ok) {
+  let res: Response | null = null;
+  let lastError = "";
+  for (const model of models) {
+    res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model
+      )}:generateContent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt() }] },
+          contents,
+          generationConfig: { temperature: 0.6, maxOutputTokens: 400 },
+        }),
+        signal: AbortSignal.timeout(30_000),
+      }
+    );
+    if (res.ok) break;
     const body = await res.text().catch(() => "");
-    throw new Error(`Gemini API ${res.status}: ${body.slice(0, 300)}`);
+    lastError = `Gemini API ${res.status} (${model}): ${body.slice(0, 300)}`;
+    // Overloaded, rate-limited or unknown model: try the next model.
+    if (![404, 429, 500, 503].includes(res.status)) break;
+  }
+
+  if (!res || !res.ok) {
+    throw new Error(lastError || "Gemini API request failed");
   }
 
   const data = (await res.json()) as {
