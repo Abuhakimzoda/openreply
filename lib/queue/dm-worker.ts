@@ -55,6 +55,7 @@ import {
   reserveWorkspaceDMSend,
 } from "@/lib/billing/usage";
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
+import { generateAiReply, isAiReplyEnabled } from "@/lib/ai/gemini-reply";
 import {
   buildTrackedUrl,
   renderMessageWithTracking,
@@ -1477,6 +1478,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   });
 
   const dedupeId = `dm:${messageId}`;
+  let anyKeywordMatched = false;
 
   for (const automation of automations) {
     const matchResult = automation.matchAnyWord
@@ -1488,6 +1490,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
         );
 
     if (!matchResult.matched) continue;
+    anyKeywordMatched = true;
 
     const existingLog = await prisma.dmLog.findUnique({
       where: {
@@ -1709,6 +1712,58 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       });
       throw error;
     }
+  }
+
+  if (!anyKeywordMatched && isAiReplyEnabled()) {
+    await sendAiReply(job);
+  }
+}
+
+// No keyword campaign answered this DM: let Gemini reply. A Redis claim on the
+// message id keeps a retried job from sending a second answer.
+async function sendAiReply(job: Job<ProcessMessageJob>): Promise<void> {
+  const { instagramAccountId, messageId, messageText, senderId } = job.data;
+  const account = await prisma.instagramAccount.findFirst({
+    where: {
+      instagramId: instagramAccountId,
+      ...(job.data.accountConnectionId
+        ? { id: job.data.accountConnectionId }
+        : {}),
+    },
+  });
+  if (!account || !hasInstagramCredentials(account)) return;
+
+  const claimKey = `ai:replied:${Buffer.from(messageId).toString("base64url")}`;
+  const claimed = await getRedisConnection().set(claimKey, "1", "EX", 7 * 24 * 3600, "NX");
+  if (claimed !== "OK") return;
+
+  try {
+    const reply = await generateAiReply({
+      accountId: account.id,
+      senderId,
+      messageText,
+    });
+    if (!reply) return;
+    const context = await createInstagramContext(account, `${job.id}:ai`);
+    await sendDirectMessage({
+      context,
+      instagramAccountId: account.instagramId,
+      userId: senderId,
+      message: reply,
+    });
+  } catch (error) {
+    await getRedisConnection().del(claimKey).catch(() => {});
+    await prisma.operationalEvent
+      .create({
+        data: {
+          source: "WORKER",
+          level: "ERROR",
+          message: "AI reply failed",
+          payload: { error: formatError(error), instagramAccountId },
+        },
+      })
+      .catch(() => {});
+    throw error;
   }
 }
 
