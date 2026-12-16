@@ -68,24 +68,17 @@ async function saveTurns(key: string, turns: Turn[]) {
     .exec();
 }
 
-export async function generateAiReply({
-  accountId,
-  senderId,
-  messageText,
+export async function callGemini({
+  system,
+  contents,
+  maxOutputTokens = 400,
 }: {
-  accountId: string;
-  senderId: string;
-  messageText: string;
+  system: string;
+  contents: { role: "user" | "model"; parts: { text: string }[] }[];
+  maxOutputTokens?: number;
 }): Promise<string | null> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
-  const key = historyKey(accountId, senderId);
-  const history = await loadHistory(key);
-
-  const contents = [...history, { role: "user", text: messageText }].map(
-    (t) => ({ role: t.role, parts: [{ text: t.text }] })
-  );
-
   const primary = process.env.GEMINI_MODEL?.trim() || "gemini-flash-latest";
   const fallbacks = (
     process.env.GEMINI_FALLBACK_MODELS ??
@@ -107,9 +100,9 @@ export async function generateAiReply({
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt() }] },
+          systemInstruction: { parts: [{ text: system }] },
           contents,
-          generationConfig: { temperature: 0.6, maxOutputTokens: 400 },
+          generationConfig: { temperature: 0.6, maxOutputTokens },
         }),
         signal: AbortSignal.timeout(30_000),
       }
@@ -128,10 +121,32 @@ export async function generateAiReply({
   const data = (await res.json()) as {
     candidates?: { content?: { parts?: { text?: string }[] } }[];
   };
-  const reply = data.candidates?.[0]?.content?.parts
-    ?.map((p) => p.text ?? "")
-    .join("")
-    .trim();
+  return (
+    data.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text ?? "")
+      .join("")
+      .trim() || null
+  );
+}
+
+export async function generateAiReply({
+  accountId,
+  senderId,
+  messageText,
+}: {
+  accountId: string;
+  senderId: string;
+  messageText: string;
+}): Promise<string | null> {
+  if (!process.env.GEMINI_API_KEY?.trim()) return null;
+  const key = historyKey(accountId, senderId);
+  const history = await loadHistory(key);
+
+  const contents = [...history, { role: "user" as const, text: messageText }].map(
+    (t) => ({ role: t.role, parts: [{ text: t.text }] })
+  );
+
+  const reply = await callGemini({ system: systemPrompt(), contents });
   if (!reply) return null;
 
   // Instagram caps a text DM at 1000 characters.

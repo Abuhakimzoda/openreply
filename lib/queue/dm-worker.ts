@@ -56,6 +56,7 @@ import {
 } from "@/lib/billing/usage";
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
 import { generateAiReply, isAiReplyEnabled } from "@/lib/ai/gemini-reply";
+import { isAiCommentReplyEnabled, maybeAiCommentReply } from "@/lib/ai/comment-reply";
 import {
   buildTrackedUrl,
   renderMessageWithTracking,
@@ -398,6 +399,10 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     originalMediaId,
   } = job.data;
   const requeueAttempt = job.data.requeueAttempt ?? 0;
+
+  if (requeueAttempt === 0 && isAiCommentReplyEnabled()) {
+    await runAiCommentReply(job.data);
+  }
 
   const automations = await prisma.automation.findMany({
     where: {
@@ -1721,6 +1726,30 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
 
 // No keyword campaign answered this DM: let Gemini reply. A Redis claim on the
 // message id keeps a retried job from sending a second answer.
+async function runAiCommentReply(data: ProcessCommentJob): Promise<void> {
+  try {
+    const account = await prisma.instagramAccount.findFirst({
+      where: {
+        instagramId: data.instagramAccountId,
+        ...(data.accountConnectionId ? { id: data.accountConnectionId } : {}),
+      },
+    });
+    if (!account || !hasInstagramCredentials(account)) return;
+    const context = await createInstagramContext(account, `ai-comment:${data.commentId}`);
+    await maybeAiCommentReply({
+      context,
+      ownInstagramId: account.instagramId,
+      commentId: data.commentId,
+      commentText: data.commentText,
+      commenterId: data.commenterId,
+      commenterName: data.commenterName,
+      mediaIds: [data.mediaId, ...(data.originalMediaId ? [data.originalMediaId] : [])],
+    });
+  } catch (error) {
+    console.error("[AI comments] skipped", error);
+  }
+}
+
 async function sendAiReply(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
   const account = await prisma.instagramAccount.findFirst({
